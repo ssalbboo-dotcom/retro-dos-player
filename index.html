@@ -33,6 +33,7 @@ button:disabled { opacity: .5; cursor: default; }
 <button id="download" type="button" disabled>세이브 다운로드</button>
 </form>
 <p id="status" role="status">새 PC에서 이어 할 때는 이 페이지에서 내려받은 세이브 ZIP만 선택하세요.</p>
+<p id="sync-status" role="status" hidden></p>
 <div id="screen" aria-label="DOS 게임 화면" hidden></div>
 </main>
 <script>
@@ -48,6 +49,60 @@ let gameUrl;
 let saveData;
 let gameKey;
 let enginePath;
+const syncStatus = document.querySelector('#sync-status');
+const syncKey = new URLSearchParams(location.hash.slice(1)).get('save');
+const saveEndpoint = 'https://eiketsuden-save.strim007.workers.dev/save';
+let syncTimer;
+let activeSave;
+let cloudEnabled = false;
+let initialSave;
+let lastUploaded;
+let sawGameSave = false;
+
+async function cloudRequest(method, body) {
+  const response = await fetch(saveEndpoint, {
+    method, body,
+    headers: { Authorization: 'Bearer ' + syncKey },
+    signal: AbortSignal.timeout(12000)
+  });
+  if (!response.ok) throw new Error('클라우드에 연결하지 못했습니다 (' + response.status + ').');
+  return response;
+}
+
+function sameBytes(left, right) {
+  return left && right && left.length === right.length && left.every((byte, index) => byte === right[index]);
+}
+
+function captureSave() {
+  if (activeSave) return activeSave;
+  activeSave = (async () => {
+    await player.save();
+    if (!cloudEnabled || !saveData || saveData.length <= 22) return;
+    if (!sawGameSave && !initialSave) return;
+    if (sameBytes(saveData, lastUploaded)) return;
+    const uploaded = saveData;
+    await cloudRequest('PUT', uploaded);
+    lastUploaded = uploaded;
+    syncStatus.textContent = '클라우드 저장 완료 · ' + new Date().toLocaleTimeString('ko-KR');
+  })().finally(() => { activeSave = null; });
+  return activeSave;
+}
+
+function autoSync() {
+  if (!cloudEnabled || !player || download.disabled) return;
+  captureSave().catch(() => {
+    syncStatus.textContent = '클라우드 저장 실패. 게임을 열어 두면 다시 시도합니다.';
+  });
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) autoSync();
+});
+
+if (syncKey) {
+  syncStatus.hidden = false;
+  syncStatus.textContent = '전용 주소입니다. 게임을 시작하면 클라우드 세이브를 확인합니다.';
+}
 const engineSources = [
   ['https://cdn.jsdelivr.net/npm/js-dos@8.5.4/dist/js-dos.js', 'https://cdn.jsdelivr.net/npm/emulators@8.5.3/dist/'],
   ['https://v8.js-dos.com/latest/js-dos.js', 'https://v8.js-dos.com/latest/emulators/']
@@ -95,8 +150,23 @@ setup.addEventListener('submit', async (event) => {
     if (saveFile && !saveFile.name.startsWith('dos-save-' + key.slice(0, 16))) {
       throw new Error('이 게임 파일과 함께 내려받은 세이브를 선택하세요.');
     }
-    const imported = saveFile ? new Uint8Array(await saveFile.arrayBuffer()) : null;
+    const useCloud = !gameFile && /^[a-f0-9]{64}$/.test(syncKey || '');
+    let imported = saveFile ? new Uint8Array(await saveFile.arrayBuffer()) : null;
+    let remote = null;
+    if (useCloud) {
+      syncStatus.textContent = '클라우드 세이브를 확인하는 중입니다.';
+      const response = await cloudRequest('GET');
+      if (response.status !== 204) remote = new Uint8Array(await response.arrayBuffer());
+      if (!imported) imported = remote;
+      syncStatus.textContent = imported ? '세이브를 불러왔습니다. 게임에서 게임을 재개한다를 선택하세요.' : '클라우드에 연결됐습니다. 게임 안에서 저장하면 자동으로 동기화합니다.';
+    }
+    window.clearInterval(syncTimer);
+    if (activeSave) await activeSave;
     if (player) await player.stop();
+    cloudEnabled = useCloud;
+    initialSave = imported;
+    lastUploaded = remote;
+    sawGameSave = false;
     if (gameUrl) URL.revokeObjectURL(gameUrl);
     gameUrl = URL.createObjectURL(new Blob([gameBytes], { type: 'application/zip' }));
     gameKey = key;
@@ -112,11 +182,16 @@ setup.addEventListener('submit', async (event) => {
         local: false,
         urlToKey: async () => key,
         pull: async () => imported,
-        push: async (_key, data) => { saveData = data; }
+        push: async (_key, data) => {
+          if (data.length <= 22) return;
+          saveData = data;
+          sawGameSave = true;
+        }
       },
       onEvent: (name) => {
         if (name === 'ci-ready') {
           download.disabled = false;
+          if (cloudEnabled) syncTimer = setInterval(autoSync, 10000);
           status.textContent = '플레이 후 게임 안에서 먼저 저장하고 위의 세이브 다운로드를 누르세요.';
         }
       }
@@ -135,7 +210,7 @@ download.addEventListener('click', async () => {
   start.disabled = true;
   download.disabled = true;
   try {
-    await player.save();
+    try { await captureSave(); } catch { syncStatus.textContent = '클라우드 저장에 실패했습니다. ZIP으로 백업할 수 있습니다.'; }
     if (!saveData?.length) throw new Error('게임 안에서 먼저 저장한 다음 다시 눌러 주세요.');
     const url = URL.createObjectURL(new Blob([saveData], { type: 'application/zip' }));
     const link = document.createElement('a');
