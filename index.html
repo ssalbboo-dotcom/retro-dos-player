@@ -56,7 +56,7 @@ let syncTimer;
 let activeSave;
 let cloudEnabled = false;
 let initialSave;
-let lastUploaded;
+let lastUploadedSignature;
 let sawGameSave = false;
 
 async function cloudRequest(method, body) {
@@ -69,8 +69,41 @@ async function cloudRequest(method, body) {
   return response;
 }
 
-function sameBytes(left, right) {
-  return left && right && left.length === right.length && left.every((byte, index) => byte === right[index]);
+// Compare ZIP entry names, sizes, and CRCs without comparing archive metadata.
+function saveSignature(bytes) {
+  if (!bytes) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const uint16 = offset => view.getUint16(offset, true);
+  const uint32 = offset => view.getUint32(offset, true);
+
+  for (let end = bytes.length - 22; end >= Math.max(0, bytes.length - 65557); end--) {
+    if (uint32(end) !== 0x06054b50 || end + 22 + uint16(end + 20) !== bytes.length) continue;
+
+    const directoryStart = uint32(end + 16);
+    const directoryEnd = directoryStart + uint32(end + 12);
+    if (directoryEnd > end) break;
+
+    const entries = [];
+    let entry = directoryStart;
+    for (let index = 0; index < uint16(end + 10); index++) {
+      if (entry + 46 > directoryEnd || uint32(entry) !== 0x02014b50) break;
+      const nameStart = entry + 46;
+      const nameEnd = nameStart + uint16(entry + 28);
+      const nextEntry = nameEnd + uint16(entry + 30) + uint16(entry + 32);
+      if (nextEntry > directoryEnd) break;
+
+      const name = Array.from(bytes.subarray(nameStart, nameEnd));
+      entries.push(JSON.stringify([name, uint32(entry + 24), uint32(entry + 16)]));
+      entry = nextEntry;
+    }
+    if (entry === directoryEnd && entries.length === uint16(end + 10)) {
+      return JSON.stringify(entries.sort());
+    }
+    break;
+  }
+
+  // Preserve synchronization for an unexpected archive format.
+  return JSON.stringify(Array.from(bytes));
 }
 
 function captureSave() {
@@ -79,10 +112,11 @@ function captureSave() {
     await player.save();
     if (!cloudEnabled || !saveData || saveData.length <= 22) return;
     if (!sawGameSave && !initialSave) return;
-    if (sameBytes(saveData, lastUploaded)) return;
     const uploaded = saveData;
+    const signature = saveSignature(uploaded);
+    if (signature === lastUploadedSignature) return;
     await cloudRequest('PUT', uploaded);
-    lastUploaded = uploaded;
+    lastUploadedSignature = signature;
     syncStatus.textContent = '클라우드 저장 완료 · ' + new Date().toLocaleTimeString('ko-KR');
   })().finally(() => { activeSave = null; });
   return activeSave;
@@ -165,7 +199,7 @@ setup.addEventListener('submit', async (event) => {
     if (player) await player.stop();
     cloudEnabled = useCloud;
     initialSave = imported;
-    lastUploaded = remote;
+    lastUploadedSignature = saveSignature(remote);
     sawGameSave = false;
     if (gameUrl) URL.revokeObjectURL(gameUrl);
     gameUrl = URL.createObjectURL(new Blob([gameBytes], { type: 'application/zip' }));
