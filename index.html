@@ -4,8 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>레트로 DOS 플레이어</title>
-<link rel="stylesheet" href="https://v8.js-dos.com/latest/js-dos.css">
-<script defer src="https://v8.js-dos.com/latest/js-dos.js"></script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/js-dos@8.5.4/dist/js-dos.css">
 <style>
 :root { color-scheme: dark; font: 16px system-ui; background: #101720; color: #eef4fa; }
 main { max-width: 58rem; margin: 3rem auto; padding: 0 1rem; }
@@ -44,17 +43,38 @@ let player;
 let gameUrl;
 let saveData;
 let gameKey;
+let enginePath;
+const engineSources = [
+  ['https://cdn.jsdelivr.net/npm/js-dos@8.5.4/dist/js-dos.js', 'https://cdn.jsdelivr.net/npm/emulators@8.5.3/dist/'],
+  ['https://v8.js-dos.com/latest/js-dos.js', 'https://v8.js-dos.com/latest/emulators/']
+];
+async function loadEngine() {
+  if (enginePath) return enginePath;
+  for (const [src, path] of engineSources) {
+    const script = document.createElement('script');
+    script.src = src;
+    await new Promise((resolve) => {
+      const timeout = setTimeout(resolve, 6000);
+      script.onload = script.onerror = () => { clearTimeout(timeout); resolve(); };
+      document.head.append(script);
+    });
+    if (typeof window.Dos === 'function') {
+      enginePath = path;
+      return path;
+    }
+    script.remove();
+  }
+  throw new Error('두 배포 주소에서 js-dos를 불러오지 못했습니다.');
+}
 
 setup.addEventListener('submit', async (event) => {
   event.preventDefault();
-  if (typeof window.Dos !== 'function') {
-    status.textContent = 'js-dos를 불러오지 못했습니다. 네트워크를 확인하고 페이지를 새로고침하세요.';
-    return;
-  }
   start.disabled = true;
   download.disabled = true;
   status.textContent = '게임 파일을 읽는 중입니다.';
   try {
+    status.textContent = 'js-dos 엔진을 불러오는 중입니다.';
+    const pathPrefix = await loadEngine();
     const gameFile = game.files[0];
     const saveFile = backup.files[0];
     const digest = await crypto.subtle.digest('SHA-256', await gameFile.arrayBuffer());
@@ -71,6 +91,7 @@ setup.addEventListener('submit', async (event) => {
     screen.hidden = false;
     player = window.Dos(screen, {
       url: gameUrl,
+      pathPrefix,
       autoStart: true,
       backend: 'dosbox',
       quickSave: false,
