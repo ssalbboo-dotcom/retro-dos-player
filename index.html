@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>레트로 DOS 플레이어</title>
+<link rel="stylesheet" href="https://v8.js-dos.com/latest/js-dos.css">
+<script defer src="https://v8.js-dos.com/latest/js-dos.js"></script>
+<style>
+:root { color-scheme: dark; font: 16px system-ui; background: #101720; color: #eef4fa; }
+main { max-width: 58rem; margin: 3rem auto; padding: 0 1rem; }
+h1 { margin-bottom: .45rem; }
+p { line-height: 1.6; }
+form { background: #202c3b; padding: 1.2rem; border-radius: .8rem; }
+label { display: block; margin-bottom: 1rem; }
+input { display: block; margin-top: .4rem; max-width: 100%; }
+button { font: inherit; border: 0; border-radius: .45rem; padding: .6rem .85rem; margin-right: .4rem; background: #a6e3d0; color: #112425; cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+#screen { height: clamp(19rem, 65vh, 43rem); margin-top: 1rem; background: #05080b; border-radius: .7rem; overflow: hidden; }
+</style>
+</head>
+<body>
+<main>
+<h1>레트로 DOS 플레이어</h1>
+<p>삼국지 영걸전 등 보유한 DOS 게임의 js-dos 번들을 브라우저에서 실행합니다. 선택한 파일은 이 페이지에서 서버로 업로드하지 않습니다.</p>
+<form id="setup">
+<label>게임 파일 (.jsdos)<input id="game" type="file" accept=".jsdos" required></label>
+<label>이어 할 세이브 (.zip, 선택)<input id="backup" type="file" accept=".zip"></label>
+<button id="start">게임 시작</button>
+<button id="download" type="button" disabled>세이브 다운로드</button>
+</form>
+<p id="status" role="status">새 PC에서 이어 할 때는 같은 게임 파일과 이 페이지에서 내려받은 세이브를 함께 선택하세요.</p>
+<div id="screen" aria-label="DOS 게임 화면" hidden></div>
+</main>
+<script>
+const setup = document.querySelector('#setup');
+const game = document.querySelector('#game');
+const backup = document.querySelector('#backup');
+const start = document.querySelector('#start');
+const download = document.querySelector('#download');
+const status = document.querySelector('#status');
+const screen = document.querySelector('#screen');
+let player;
+let gameUrl;
+let saveData;
+let gameKey;
+
+setup.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (typeof window.Dos !== 'function') {
+    status.textContent = 'js-dos를 불러오지 못했습니다. 네트워크를 확인하고 페이지를 새로고침하세요.';
+    return;
+  }
+  start.disabled = true;
+  download.disabled = true;
+  status.textContent = '게임 파일을 읽는 중입니다.';
+  try {
+    const gameFile = game.files[0];
+    const saveFile = backup.files[0];
+    const digest = await crypto.subtle.digest('SHA-256', await gameFile.arrayBuffer());
+    const key = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+    if (saveFile && !saveFile.name.startsWith('dos-save-' + key.slice(0, 16))) {
+      throw new Error('이 게임 파일과 함께 내려받은 세이브를 선택하세요.');
+    }
+    const imported = saveFile ? new Uint8Array(await saveFile.arrayBuffer()) : null;
+    if (player) await player.stop();
+    if (gameUrl) URL.revokeObjectURL(gameUrl);
+    gameUrl = URL.createObjectURL(gameFile);
+    gameKey = key;
+    saveData = imported;
+    screen.hidden = false;
+    player = window.Dos(screen, {
+      url: gameUrl,
+      autoStart: true,
+      backend: 'dosbox',
+      quickSave: false,
+      fsChanges: {
+        local: false,
+        urlToKey: async () => key,
+        pull: async () => imported,
+        push: async (_key, data) => { saveData = data; }
+      },
+      onEvent: (name) => {
+        if (name === 'ci-ready') {
+          download.disabled = false;
+          status.textContent = '플레이 후 게임 안에서 먼저 저장하고 위의 세이브 다운로드를 누르세요.';
+        }
+      }
+    });
+    player.setNoCloud(true);
+    status.textContent = '게임을 시작하는 중입니다. 플레이 버튼이 보이면 눌러 주세요.';
+  } catch (error) {
+    status.textContent = error.message || '게임을 시작할 수 없습니다.';
+    download.disabled = !player;
+  } finally {
+    start.disabled = false;
+  }
+});
+
+download.addEventListener('click', async () => {
+  start.disabled = true;
+  download.disabled = true;
+  try {
+    await player.save();
+    if (!saveData?.length) throw new Error('게임 안에서 먼저 저장한 다음 다시 눌러 주세요.');
+    const url = URL.createObjectURL(new Blob([saveData], { type: 'application/zip' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'dos-save-' + gameKey.slice(0, 16) + '.zip';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    status.textContent = '세이브 다운로드를 요청했습니다. 내려받은 ZIP을 다른 PC로 옮겨 주세요.';
+  } catch (error) {
+    status.textContent = error.message || '세이브를 내려받지 못했습니다.';
+  } finally {
+    start.disabled = false;
+    download.disabled = false;
+  }
+});
+</script>
+</body>
+</html>
